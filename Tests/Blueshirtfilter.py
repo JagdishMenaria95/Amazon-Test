@@ -1,7 +1,7 @@
 import re
 import time
 from selenium import webdriver
-from selenium.common.exceptions import NoSuchElementException
+from selenium.common.exceptions import NoSuchElementException, TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
@@ -39,11 +39,41 @@ def extract_price(card):
             continue
     return None
 
+def sort_by_customer_review(driver, timeout=8):
+    try:
+        wait = WebDriverWait(driver, timeout)
+        dropdown_btn = wait.until(
+            EC.element_to_be_clickable(
+                (By.CSS_SELECTOR, "span.a-button-dropdown, #a-autoid-0-announce")
+            )
+        )
+        dropdown_btn.click()
+
+        review_option = wait.until(
+            EC.element_to_be_clickable(
+                (
+                    By.XPATH,
+                    "//a[contains(@id, 's-result-sort-select')"
+                    "and contains(., 'Avg. Customer Review')]",
+                )
+            )
+        )
+        review_option.click()
+        time.sleep(2)
+        print("Sorted results by: Avg. Customer Review")
+        return True
+    except TimeoutException:
+        print("Could not apply sort dropdown: Continuing with default order.")
+        return False
+
 def find_and_pick_blue_shirt(
     driver,
     search_query="blue shirt",
     min_rating=4.5,
     max_price=4000,
+    preferred_size="L",
+    max_pages=3,
+    sort_high_rating_first=True,
     timeout=15
 ):
     wait = WebDriverWait(driver, timeout)
@@ -57,9 +87,14 @@ def find_and_pick_blue_shirt(
     search_box.send_keys(Keys.ENTER)
     result_locator = (By.CSS_SELECTOR, "div[data-component-type='s-search-result']")
     wait.until(EC.visibility_of_element_located(result_locator))
+    
+    if sort_high_rating_first:
+        sort_by_customer_review(driver)
+        wait.until(EC.visibility_of_element_located(result_locator))
+
     for _ in range(3):
         driver.execute_script("window.scrollBy(0, 700);")
-        time.sleep(0.5)
+        time.sleep(0.9)
         cards = driver.find_elements(*result_locator)
         for card in cards:
             rating = extract_rating(card)
@@ -93,3 +128,20 @@ def find_and_pick_blue_shirt(
             f"No product found with rating > {min_rating} and price < ₹{max_price}."
         )
         return None
+
+if __name__ == "__main__":
+    browser = webdriver.Chrome()
+    browser.maximize_window()
+    try:
+        selected = find_and_pick_blue_shirt(
+            browser,
+            search_query="blue shirt",
+            min_rating=4.5,
+            max_price=4000,
+            preferred_size="L",
+            max_pages=3,
+        )
+        print("Result:", selected)
+        time.sleep(5)
+    finally:
+        browser.quit()
