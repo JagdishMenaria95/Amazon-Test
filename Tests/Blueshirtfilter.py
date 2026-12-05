@@ -1,11 +1,17 @@
 import re
 import time
 from selenium import webdriver
-from selenium.common.exceptions import NoSuchElementException, TimeoutException
+from selenium.common.exceptions import (
+    ElementNotInteractableException,
+    NoSuchElementException,
+    StaleElementReferenceException,
+    TimeoutException,
+)
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support.ui import Select, WebDriverWait 
 
 def extract_rating(card):
     selectors = [
@@ -16,7 +22,7 @@ def extract_rating(card):
         try:
             el = card.find_element(By.CSS_SELECTOR, selector)
             raw_text = (el.get_attribute(attr) or el.text or "").strip()
-            match = re.search(r"(\d+(?-\.\d+)?)\s*out of 5", raw_text, re.IGNORECASE)
+            match = re.search(r"(\d+(?:\.\d+)?)\s*out of 5", raw_text, re.IGNORECASE)
             if match:
                 return float(match.group(1))
         except NoSuchElementException:
@@ -26,7 +32,7 @@ def extract_rating(card):
 def extract_price(card):
     selectors = [
         ("span.a-price-whole", "textContent"),
-        ("span.a-price-span.a-offscreen", "textContent"),
+        ("span.a-price span.a-offscreen", "textContent"),
     ]
     for selector, attr in selectors:
         try:
@@ -38,6 +44,130 @@ def extract_price(card):
         except (NoSuchElementException, ValueError):
             continue
     return None
+
+def select_size(driver, size, timeout=15):
+    if not size:
+        return True
+    target = size.strip().lower()
+    wait = WebDriverWait(driver, timeout)
+    wait.until(EC.presence_of_element_located((By.ID, "productTitle")))
+    swatch_containers = [
+        "#inline-twister-raw-size_name LI",
+        "#variation_size_name LI",
+        "LI[id^='size_name_']",
+    ]
+    for css in swatch_containers:
+        items = driver.find_elements(By.CSS_SELECTOR, css)
+        for item in items:
+            raw_text = (item.text or "").strip()
+            if not raw_text:
+                try:
+                    raw_text = (
+                        item.find_element(
+                            By.CSS_SELECTOR, ".swatch-title-text-display, button"
+                        ).get_attribute("textContent")
+                        or ""
+                    ).strip()
+                except NoSuchElementException:
+                    continue
+            label = raw_text.splitlines()[0].strip().lower()
+            if label != target:
+                continue
+            item_classes = (item.get_attribute("class") or ()).lower()
+            if "unavailable" in item_classes:
+                print(f"Size '{size}' is currently unavailable.")
+                return False
+            clickable = item
+            for sub_sel in ("button", "span.a-button-text", "input"):
+                try:
+                    btn = item.find_element(By.CSS_SELECTOR, sub_sel)
+                    if btn.is_displayed():
+                        clickable = btn
+                        break 
+                except NoSuchElementException:
+                    continue
+            driver.execute_script(
+                "arguments[0].scrollIntoView({block: 'center'});", clickable
+            )
+            clickable.click()
+            time.sleep(1.5)
+            print(f"Selected size: {size}")
+            return True
+    try:
+        select_el = driver.find_element(By.ID, "native_dropdown_selected_size_name")
+        dropdown = Select(select_el)
+        for option in dropdown.options:
+            opt_text = option.text.strip()
+            if opt_text.lower() == target:
+                if "unavailable" in (option.get_attribute("class") or "").lower():
+                    print(f"Size '{size}' is currently unavailable.")
+                    return False
+                try:
+                    dropdown.select_by_visible_text(opt_text)
+                except ElementNotInteractableException:
+                    trigger = wait.until(
+                        EC.element_to_be_clickable(
+                            (By.ID, "dropdown_selected_size_name")
+                        )
+                    )
+                    trigger.click()
+                    popover_opt = wait.until
+                    (
+                        EC.element_to_be_clickable(
+                            (By.XPATH, 
+                            f"//a[starts-with(@id, 'native_size_name_') and normalize-space()='{opt_text}']",
+                            )
+                        )
+                    )
+                    popover_opt.click()
+                time.sleep(1.5)
+                print(f"Selected size: {size}")
+                return True
+    except NoSuchElementException:
+        pass
+    print(f"Size '{size}' was not found on this product page.")
+    return False
+
+def add_to_cart(driver, timeout=15):
+    wait = WebDriverWait(driver, timeout)
+    locators = [
+        (By.ID, "add-to-cart-button"),
+        (By.CSS_SELECTOR, "input[name='submit.add-to-cart']"),
+        (By.ID, "add-to-cart-button-ubb"),
+    ]
+    for attempt in range(3):
+        for locator in locators:
+            try:
+                btn = wait.until(EC.element_to_be_clickable(locator))
+                driver.execute_script(
+                    "arguments[0].scrollIntoView({block: 'center'});", btn
+                )
+                btn.click()
+                try:
+                    WebDriverWait(driver, 5).until(
+                        EC.any_of(
+                            EC.visibility_of_elements_located(
+                                (By.ID, "natc_SMART_wagon_conf_msg_success")
+                            ),
+                            EC.visibility_of_elements_located(
+                                (By.ID, "attach-added-to-cart-message")
+                            ),
+                            EC.visibility_of_elements_located(
+                                (By.ID, "sw-atc-details-single-container")
+                            ),
+                        )
+                    )
+                except TimeoutException:
+                    pass
+                print("clicked 'add to cart'.")
+                return True
+            except StaleElementReferenceException:
+                time.sleep(1)
+                break
+            except TimeoutException:
+                continue
+        print("Could not find a clickable 'Add To Cart' button.")
+        return False
 
 def sort_by_customer_review(driver, timeout=8):
     try:
@@ -69,10 +199,9 @@ def sort_by_customer_review(driver, timeout=8):
 def find_and_pick_blue_shirt(
     driver,
     search_query="blue shirt",
+    size=None,
     min_rating=4.5,
-    max_price=4000,
-    preferred_size="L",
-    max_pages=3,
+    max_price=1500,
     sort_high_rating_first=True,
     timeout=15
 ):
@@ -130,17 +259,17 @@ def find_and_pick_blue_shirt(
         return None
 
 if __name__ == "__main__":
+    desired_size=input("Enter shirt size (S):").strip()
     browser = webdriver.Chrome()
     browser.maximize_window()
     try:
         selected = find_and_pick_blue_shirt(
             browser,
             search_query="blue shirt",
+            size=desired_size,
             min_rating=4.5,
-            max_price=4000,
-            preferred_size="L",
-            max_pages=3,
-        )
+            max_price=1500,
+            sort_high_rating_first=True,)
         print("Result:", selected)
         time.sleep(5)
     finally:
